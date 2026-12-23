@@ -11,10 +11,10 @@ import {
 } from 'lucide-react';
 import { AquaMetricsLogo, SafeImage } from './ui/Primitives';
 
-const HERO_IMG = '/src/assets/images/hero_aquaculture_ponds_1798008041802.jpg';
-const FEED_IMG = '/src/assets/images/module_feeding_operations_1798008043280.jpg';
-const WATER_IMG = '/src/assets/images/module_water_monitoring_1798008043195.jpg';
-const SAMPLE_IMG = '/src/assets/images/module_fish_sampling_1798008043478.jpg';
+import HERO_IMG from '../assets/images/hero_aquaculture_ponds_1798008041802.jpg';
+import FEED_IMG from '../assets/images/module_feeding_operations_1798008043280.jpg';
+import WATER_IMG from '../assets/images/module_water_monitoring_1798008043195.jpg';
+import SAMPLE_IMG from '../assets/images/module_fish_sampling_1798008043478.jpg';
 
 export function PublicLandingPage({
   onExplorePlatform,
@@ -155,6 +155,9 @@ export function PublicLandingPage({
                 src={HERO_IMG}
                 alt="Rectangular earthen aquaculture fish ponds in the Kenyan highlands at early morning light"
                 fallbackTitle="Kenyan Earthen Aquaculture Ponds"
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0B1E27]/85 via-[#0B1E27]/35 to-transparent p-5">
@@ -195,6 +198,8 @@ export function PublicLandingPage({
                 src={FEED_IMG}
                 alt="Aquaculture manager weighing pelleted tilapia feed beside an earthen pond"
                 fallbackTitle="Feed Efficiency Operations"
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>
@@ -216,6 +221,8 @@ export function PublicLandingPage({
                 src={WATER_IMG}
                 alt="Aquaculture researcher measuring dissolved oxygen and pH at pond edge with handheld sensor probe"
                 fallbackTitle="Water Quality Monitoring"
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>
@@ -237,6 +244,8 @@ export function PublicLandingPage({
                 src={SAMPLE_IMG}
                 alt="Biometric sampling of Nile tilapia on a sunlit stainless steel workbench with scale and notebook"
                 fallbackTitle="Biometric Growth Sampling"
+                loading="lazy"
+                decoding="async"
                 className="w-full h-full object-cover"
               />
             </div>

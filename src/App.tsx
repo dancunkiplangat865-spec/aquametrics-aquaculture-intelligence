@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AquaMetricsDataset,
   AuthSessionUser,
@@ -9,10 +9,7 @@ import type {
   WaterThresholds,
   WorkspacePage,
 } from './types/aquametrics';
-import {
-  createSyntheticDemoDataset,
-  DEFAULT_WATER_THRESHOLDS,
-} from './data/syntheticWorkbook';
+import { DEFAULT_WATER_THRESHOLDS } from './data/constants';
 import {
   confirmSupabaseAuthCallback,
   fetchAuthStatus,
@@ -24,23 +21,68 @@ import {
 } from './services/api';
 import { evaluateWaterReadingStatus, filterDataset } from './utils/analytics';
 import { PublicLandingPage } from './components/PublicLandingPage';
-import { AuthScreen } from './components/AuthScreen';
-import { WorkspaceLayout, type WorkspaceAlert } from './components/WorkspaceLayout';
 import { Panel } from './components/ui/Primitives';
 import { Lock } from 'lucide-react';
-import { OverviewPage } from './components/pages/OverviewPage';
-import { FarmManagementPage } from './components/pages/FarmManagementPage';
-import { ProductionAnalyticsPage } from './components/pages/ProductionAnalyticsPage';
-import { FeedIntelligencePage } from './components/pages/FeedIntelligencePage';
-import { GrowthAnalyticsPage } from './components/pages/GrowthAnalyticsPage';
-import { WaterQualityPage } from './components/pages/WaterQualityPage';
-import { MortalityAnalysisPage } from './components/pages/MortalityAnalysisPage';
-import { HarvestSalesPage } from './components/pages/HarvestSalesPage';
-import { FinancialAnalyticsPage } from './components/pages/FinancialAnalyticsPage';
-import { PredictiveAnalyticsPage } from './components/pages/PredictiveAnalyticsPage';
-import { ResearchCentrePage } from './components/pages/ResearchCentrePage';
-import { DataManagementPage } from './components/pages/DataManagementPage';
-import { SettingsPage } from './components/pages/SettingsPage';
+import type { WorkspaceAlert } from './components/WorkspaceLayout';
+
+// Route- and module-level lazy loading keeps the initial landing bundle lean
+const AuthScreen = lazy(() =>
+  import('./components/AuthScreen').then((m) => ({ default: m.AuthScreen })),
+);
+const WorkspaceLayout = lazy(() =>
+  import('./components/WorkspaceLayout').then((m) => ({ default: m.WorkspaceLayout })),
+);
+const OverviewPage = lazy(() =>
+  import('./components/pages/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const FarmManagementPage = lazy(() =>
+  import('./components/pages/FarmManagementPage').then((m) => ({ default: m.FarmManagementPage })),
+);
+const ProductionAnalyticsPage = lazy(() =>
+  import('./components/pages/ProductionAnalyticsPage').then((m) => ({
+    default: m.ProductionAnalyticsPage,
+  })),
+);
+const FeedIntelligencePage = lazy(() =>
+  import('./components/pages/FeedIntelligencePage').then((m) => ({
+    default: m.FeedIntelligencePage,
+  })),
+);
+const GrowthAnalyticsPage = lazy(() =>
+  import('./components/pages/GrowthAnalyticsPage').then((m) => ({
+    default: m.GrowthAnalyticsPage,
+  })),
+);
+const WaterQualityPage = lazy(() =>
+  import('./components/pages/WaterQualityPage').then((m) => ({ default: m.WaterQualityPage })),
+);
+const MortalityAnalysisPage = lazy(() =>
+  import('./components/pages/MortalityAnalysisPage').then((m) => ({
+    default: m.MortalityAnalysisPage,
+  })),
+);
+const HarvestSalesPage = lazy(() =>
+  import('./components/pages/HarvestSalesPage').then((m) => ({ default: m.HarvestSalesPage })),
+);
+const FinancialAnalyticsPage = lazy(() =>
+  import('./components/pages/FinancialAnalyticsPage').then((m) => ({
+    default: m.FinancialAnalyticsPage,
+  })),
+);
+const PredictiveAnalyticsPage = lazy(() =>
+  import('./components/pages/PredictiveAnalyticsPage').then((m) => ({
+    default: m.PredictiveAnalyticsPage,
+  })),
+);
+const ResearchCentrePage = lazy(() =>
+  import('./components/pages/ResearchCentrePage').then((m) => ({ default: m.ResearchCentrePage })),
+);
+const DataManagementPage = lazy(() =>
+  import('./components/pages/DataManagementPage').then((m) => ({ default: m.DataManagementPage })),
+);
+const SettingsPage = lazy(() =>
+  import('./components/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
 type AppView = 'landing' | 'auth' | 'workspace';
 
@@ -53,6 +95,21 @@ const INITIAL_FILTERS: GlobalFilters = {
   searchQuery: '',
 };
 
+const EMPTY_DATASET: AquaMetricsDataset = {
+  source: 'unconnected',
+  sourceLabel: 'Loading dataset...',
+  lastUpdated: null,
+  farms: [],
+  ponds: [],
+  batches: [],
+  feedLogs: [],
+  growthSamples: [],
+  waterQuality: [],
+  mortalityLogs: [],
+  harvestSales: [],
+  expenses: [],
+};
+
 const DEMO_EXPLORER_USER: AuthSessionUser = {
   id: 'preview-guest',
   email: 'Not signed in',
@@ -62,11 +119,31 @@ const DEMO_EXPLORER_USER: AuthSessionUser = {
   authMode: 'demo_explorer',
 };
 
+function ModuleLoadingFallback({ label = 'Loading module...' }: { label?: string }) {
+  return (
+    <div className="bg-white border border-[#DCE5E5] rounded-lg py-12 px-6 text-center">
+      <p className="font-display text-[14px] font-semibold text-[#102A36]">AquaMetrics</p>
+      <p className="text-[12.5px] text-[#5B727D] mt-1">{label}</p>
+    </div>
+  );
+}
+
+function FullPageLoadingFallback({ label = 'Loading workspace...' }: { label?: string }) {
+  return (
+    <div className="min-h-screen bg-[#F5F8F8] flex items-center justify-center p-6">
+      <div className="text-center space-y-1.5">
+        <p className="font-display text-[15px] font-semibold text-[#102A36]">AquaMetrics</p>
+        <p className="text-[13px] text-[#5B727D]">{label}</p>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [view, setView] = useState<AppView>('landing');
   const [activePage, setActivePage] = useState<WorkspacePage>('overview');
   const [user, setUser] = useState<AuthSessionUser | null>(null);
-  const [dataset, setDataset] = useState<AquaMetricsDataset>(() => createSyntheticDemoDataset());
+  const [dataset, setDataset] = useState<AquaMetricsDataset>(EMPTY_DATASET);
   const [filters, setFilters] = useState<GlobalFilters>(INITIAL_FILTERS);
   const [thresholds, setThresholds] = useState<WaterThresholds>(DEFAULT_WATER_THRESHOLDS[0]);
 
@@ -74,16 +151,29 @@ export default function App() {
   const [schemaReport, setSchemaReport] = useState<SupabaseSchemaReport | null>(null);
   const [inspecting, setInspecting] = useState(false);
 
-  const [restoringSession, setRestoringSession] = useState(true);
+  // Only block rendering when actively completing an email-confirmation callback URL
+  const [processingCallback, setProcessingCallback] = useState(false);
   const [checkingConfig, setCheckingConfig] = useState(false);
   const [authNotice, setAuthNotice] = useState('');
   const [authError, setAuthError] = useState('');
   const [adminVerification, setAdminVerification] = useState<'idle' | 'checking' | 'authorized' | 'denied'>('idle');
 
-  const refreshConfigStatus = async () => {
+  const loadDemoDatasetIfNeeded = useCallback(async (force = false) => {
+    setDataset((prev) => {
+      if (!force && prev.source !== 'unconnected') return prev;
+      return prev;
+    });
+    const mod = await import('./data/syntheticWorkbook');
+    setDataset((prev) => {
+      if (!force && prev.source !== 'unconnected') return prev;
+      return mod.createSyntheticDemoDataset();
+    });
+  }, []);
+
+  const refreshConfigStatus = useCallback(async (force = false) => {
     setCheckingConfig(true);
     try {
-      const status = await fetchAuthStatus();
+      const status = await fetchAuthStatus({ force });
       setConfigStatus(status);
     } catch (err) {
       setConfigStatus({
@@ -98,9 +188,27 @@ export default function App() {
     } finally {
       setCheckingConfig(false);
     }
-  };
+  }, []);
 
-  // Check server config, process any email confirmation redirect callback, and restore session on page refresh
+  const handleInspectSchema = useCallback(async () => {
+    setInspecting(true);
+    try {
+      const report = await inspectSupabaseSchema();
+      setSchemaReport(report);
+    } catch (err) {
+      setSchemaReport({
+        connected: false,
+        message: err instanceof Error ? err.message : 'Unable to inspect Supabase schema.',
+        tables: [],
+        inspectedAt: new Date().toISOString(),
+        errorCode: 'CLIENT_ERROR',
+      });
+    } finally {
+      setInspecting(false);
+    }
+  }, []);
+
+  // Non-blocking session restore on mount; landing page renders immediately
   useEffect(() => {
     let active = true;
 
@@ -120,46 +228,43 @@ export default function App() {
     const hasCallback = Boolean(callbackError || tokenHash || hashAccessToken);
 
     if (hasCallback) {
-      // Remove sensitive tokens / error params from browser address bar immediately
+      setProcessingCallback(true);
       window.history.replaceState({}, document.title, window.location.pathname);
-    }
 
-    const sessionPromise = hasCallback
-      ? callbackError
+      const confirmPromise = callbackError
         ? Promise.reject(new Error(callbackError))
         : confirmSupabaseAuthCallback({
             tokenHash: tokenHash || undefined,
             type: callbackType,
             accessToken: hashAccessToken || undefined,
             refreshToken: hashRefreshToken,
-          })
-      : restoreSupabaseSession();
-
-    Promise.allSettled([fetchAuthStatus(), sessionPromise])
-      .then(([cfgRes, sessRes]) => {
-        if (!active) return;
-        if (cfgRes.status === 'fulfilled') {
-          setConfigStatus(cfgRes.value);
-        } else {
-          setConfigStatus({
-            configured: false,
-            hasUrl: false,
-            hasAnonKey: false,
-            urlHostPreview: null,
-            checkedAt: new Date().toISOString(),
-            checkFailed: true,
-            checkError:
-              cfgRes.reason instanceof Error
-                ? cfgRes.reason.message
-                : 'Unable to reach /api/auth/status.',
           });
-        }
 
-        if (hasCallback) {
+      Promise.allSettled([fetchAuthStatus(), confirmPromise])
+        .then(([cfgRes, sessRes]) => {
+          if (!active) return;
+          if (cfgRes.status === 'fulfilled') {
+            setConfigStatus(cfgRes.value);
+          } else {
+            setConfigStatus({
+              configured: false,
+              hasUrl: false,
+              hasAnonKey: false,
+              urlHostPreview: null,
+              checkedAt: new Date().toISOString(),
+              checkFailed: true,
+              checkError:
+                cfgRes.reason instanceof Error
+                  ? cfgRes.reason.message
+                  : 'Unable to reach /api/auth/status.',
+            });
+          }
+
           if (sessRes.status === 'fulfilled' && sessRes.value.user) {
             setUser(sessRes.value.user);
             setView('workspace');
             setActivePage('overview');
+            void loadDemoDatasetIfNeeded();
             if (sessRes.value.user.role === 'admin') {
               void handleInspectSchema();
             }
@@ -176,26 +281,36 @@ export default function App() {
             );
             setView('auth');
           }
-          return;
-        }
+        })
+        .finally(() => {
+          if (active) setProcessingCallback(false);
+        });
 
-        if (sessRes.status === 'fulfilled' && sessRes.value.user) {
-          setUser(sessRes.value.user);
-          setView('workspace');
-          setActivePage('overview');
-          if (sessRes.value.user.role === 'admin') {
-            void handleInspectSchema();
-          }
+      return () => {
+        active = false;
+      };
+    }
+
+    // Silent background session check — never blocks initial landing page render
+    restoreSupabaseSession()
+      .then((sess) => {
+        if (!active || !sess.user) return;
+        setUser(sess.user);
+        setView('workspace');
+        setActivePage('overview');
+        void loadDemoDatasetIfNeeded();
+        if (sess.user.role === 'admin') {
+          void handleInspectSchema();
         }
       })
-      .finally(() => {
-        if (active) setRestoringSession(false);
+      .catch(() => {
+        // Stay on landing page silently when no session cookie exists
       });
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [handleInspectSchema, loadDemoDatasetIfNeeded]);
 
   // Keep Supabase user profile synchronized on tab focus so multi-user/role changes reflect accurately
   useEffect(() => {
@@ -245,47 +360,31 @@ export default function App() {
     };
   }, [activePage, user?.id, user?.authMode]);
 
-  const handleInspectSchema = async () => {
-    setInspecting(true);
-    try {
-      const report = await inspectSupabaseSchema();
-      setSchemaReport(report);
-    } catch (err) {
-      setSchemaReport({
-        connected: false,
-        message: err instanceof Error ? err.message : 'Unable to inspect Supabase schema.',
-        tables: [],
-        inspectedAt: new Date().toISOString(),
-        errorCode: 'CLIENT_ERROR',
-      });
-    } finally {
-      setInspecting(false);
-    }
-  };
-
   const handleExplorePlatform = () => {
     if (user) {
       setView('workspace');
       return;
     }
-    // Enter directly with clearly marked preview workbook (never labeled as an authenticated identity)
     setUser(DEMO_EXPLORER_USER);
-    setDataset(createSyntheticDemoDataset());
     setView('workspace');
     setActivePage('overview');
+    void loadDemoDatasetIfNeeded(true);
   };
 
   const handleOpenLogin = () => {
+    setView('auth');
     if (!configStatus || configStatus.checkFailed) {
       void refreshConfigStatus();
     }
-    setView('auth');
   };
 
   const handleAuthenticated = (authenticatedUser: AuthSessionUser) => {
     setUser(authenticatedUser);
+    setAuthNotice('');
+    setAuthError('');
     setView('workspace');
     setActivePage('overview');
+    void loadDemoDatasetIfNeeded();
     if (authenticatedUser.role === 'admin') {
       void handleInspectSchema();
     }
@@ -293,9 +392,9 @@ export default function App() {
 
   const handleEnterDemoExplorer = () => {
     setUser(DEMO_EXPLORER_USER);
-    setDataset(createSyntheticDemoDataset());
     setView('workspace');
     setActivePage('overview');
+    void loadDemoDatasetIfNeeded(true);
   };
 
   const handleSignOut = async () => {
@@ -350,24 +449,37 @@ export default function App() {
 
     return {
       ...base,
-      ponds: base.ponds.filter((p) => matchingPondIds.has(p.id) || base.batches.some((b) => matchingBatchIds.has(b.id) && b.pondId === p.id)),
+      ponds: base.ponds.filter(
+        (p) =>
+          matchingPondIds.has(p.id) ||
+          base.batches.some((b) => matchingBatchIds.has(b.id) && b.pondId === p.id),
+      ),
       batches: base.batches.filter((b) => matchingBatchIds.has(b.id)),
-      feedLogs: base.feedLogs.filter((f) => matchingBatchIds.has(f.batchId) || matchingPondIds.has(f.pondId)),
-      growthSamples: base.growthSamples.filter((g) => matchingBatchIds.has(g.batchId) || matchingPondIds.has(g.pondId)),
+      feedLogs: base.feedLogs.filter(
+        (f) => matchingBatchIds.has(f.batchId) || matchingPondIds.has(f.pondId),
+      ),
+      growthSamples: base.growthSamples.filter(
+        (g) => matchingBatchIds.has(g.batchId) || matchingPondIds.has(g.pondId),
+      ),
       waterQuality: base.waterQuality.filter((w) => matchingPondIds.has(w.pondId)),
-      mortalityLogs: base.mortalityLogs.filter((m) => matchingBatchIds.has(m.batchId) || matchingPondIds.has(m.pondId)),
-      harvestSales: base.harvestSales.filter((h) => matchingBatchIds.has(h.batchId) || matchingPondIds.has(h.pondId)),
+      mortalityLogs: base.mortalityLogs.filter(
+        (m) => matchingBatchIds.has(m.batchId) || matchingPondIds.has(m.pondId),
+      ),
+      harvestSales: base.harvestSales.filter(
+        (h) => matchingBatchIds.has(h.batchId) || matchingPondIds.has(h.pondId),
+      ),
     };
   }, [dataset, filters]);
 
   // Derived operational alerts
   const alerts: WorkspaceAlert[] = useMemo(() => {
     const list: WorkspaceAlert[] = [];
-    if (!configStatus?.configured) {
+    if (configStatus && !configStatus.checkFailed && !configStatus.configured) {
       list.push({
         id: 'alert-supabase-env',
         title: 'Supabase credentials pending',
-        detail: 'Add SUPABASE_URL and SUPABASE_ANON_KEY in AI Studio Secrets to connect your live database.',
+        detail:
+          'Add SUPABASE_URL and SUPABASE_ANON_KEY in your server environment variables to connect your live database.',
         level: 'info',
         targetPage: 'data_management',
       });
@@ -392,15 +504,8 @@ export default function App() {
     return list;
   }, [configStatus, filteredDataset.waterQuality, thresholds, dataset.ponds]);
 
-  if (restoringSession) {
-    return (
-      <div className="min-h-screen bg-[#F5F8F8] flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
-          <p className="font-display text-[15px] font-semibold text-[#102A36]">AquaMetrics</p>
-          <p className="text-[13px] text-[#5B727D]">Checking active session...</p>
-        </div>
-      </div>
-    );
+  if (processingCallback) {
+    return <FullPageLoadingFallback label="Verifying confirmation link..." />;
   }
 
   if (view === 'landing') {
@@ -415,21 +520,19 @@ export default function App() {
 
   if (view === 'auth' || !user) {
     return (
-      <AuthScreen
-        supabaseConfigured={Boolean(configStatus?.configured)}
-        configStatus={configStatus}
-        checkingConfig={checkingConfig}
-        onRetryConfigCheck={() => void refreshConfigStatus()}
-        initialNotice={authNotice}
-        initialError={authError}
-        onAuthenticated={(u) => {
-          setAuthNotice('');
-          setAuthError('');
-          handleAuthenticated(u);
-        }}
-        onEnterDemoExplorer={handleEnterDemoExplorer}
-        onBackHome={() => setView('landing')}
-      />
+      <Suspense fallback={<FullPageLoadingFallback label="Loading sign-in..." />}>
+        <AuthScreen
+          supabaseConfigured={Boolean(configStatus?.configured)}
+          configStatus={configStatus}
+          checkingConfig={checkingConfig}
+          onRetryConfigCheck={() => void refreshConfigStatus(true)}
+          initialNotice={authNotice}
+          initialError={authError}
+          onAuthenticated={handleAuthenticated}
+          onEnterDemoExplorer={handleEnterDemoExplorer}
+          onBackHome={() => setView('landing')}
+        />
+      </Suspense>
     );
   }
 
@@ -522,13 +625,7 @@ export default function App() {
         return <ResearchCentrePage dataset={filteredDataset} thresholds={thresholds} />;
       case 'data_management':
         if (user.authMode === 'supabase' && adminVerification === 'checking') {
-          return (
-            <Panel>
-              <div className="py-12 px-6 text-center text-[13.5px] text-[#516873]">
-                Verifying administrator permissions with the server...
-              </div>
-            </Panel>
-          );
+          return <ModuleLoadingFallback label="Verifying administrator permissions..." />;
         }
         return isAdmin && adminVerification === 'authorized' ? (
           <DataManagementPage
@@ -537,20 +634,14 @@ export default function App() {
             schemaReport={schemaReport}
             inspecting={inspecting}
             onInspectSchema={handleInspectSchema}
-            onSwitchToDemo={() => setDataset(createSyntheticDemoDataset())}
+            onSwitchToDemo={() => void loadDemoDatasetIfNeeded(true)}
           />
         ) : (
           renderAdminRestrictedPanel('Data Management')
         );
       case 'settings':
         if (user.authMode === 'supabase' && adminVerification === 'checking') {
-          return (
-            <Panel>
-              <div className="py-12 px-6 text-center text-[13.5px] text-[#516873]">
-                Verifying administrator permissions with the server...
-              </div>
-            </Panel>
-          );
+          return <ModuleLoadingFallback label="Verifying administrator permissions..." />;
         }
         return isAdmin && adminVerification === 'authorized' ? (
           <SettingsPage
@@ -576,18 +667,20 @@ export default function App() {
   };
 
   return (
-    <WorkspaceLayout
-      activePage={activePage}
-      onSelectPage={setActivePage}
-      user={user}
-      dataset={dataset}
-      filters={filters}
-      onChangeFilters={setFilters}
-      alerts={alerts}
-      onSignOut={handleSignOut}
-      onGoHome={() => setView('landing')}
-    >
-      {renderPage()}
-    </WorkspaceLayout>
+    <Suspense fallback={<FullPageLoadingFallback label="Loading dashboard shell..." />}>
+      <WorkspaceLayout
+        activePage={activePage}
+        onSelectPage={setActivePage}
+        user={user}
+        dataset={dataset}
+        filters={filters}
+        onChangeFilters={setFilters}
+        alerts={alerts}
+        onSignOut={handleSignOut}
+        onGoHome={() => setView('landing')}
+      >
+        <Suspense fallback={<ModuleLoadingFallback />}>{renderPage()}</Suspense>
+      </WorkspaceLayout>
+    </Suspense>
   );
 }

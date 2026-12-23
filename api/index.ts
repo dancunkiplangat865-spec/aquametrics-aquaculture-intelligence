@@ -453,20 +453,25 @@ export function createApiApp(): express.Express {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
-  // Minimal security headers compatible with iframe preview
-  app.use((_req, res, next) => {
+  // Minimal security and cache-control headers compatible with iframe preview
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (/^\/api\/(auth|admin|supabase|predictive)(\/|$)/.test(req.path)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
     next();
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ status: 'ok', service: 'aquametrics-api', timestamp: new Date().toISOString() });
   });
 
   // Never returns secret values; only boolean status and safe hostname preview
   app.get('/api/config/status', (_req: Request, res: Response) => {
     const { url, anonKey } = getSupabaseEnv();
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       configured: Boolean(url && anonKey),
       hasUrl: Boolean(url),
@@ -1381,14 +1386,69 @@ export function createApiApp(): express.Express {
     });
   });
 
-  let cachedAuthSettings: {
+  interface CachedAuthSettings {
     checkedAtMs: number;
     reachable: boolean;
     emailAuthEnabled: boolean | null;
     signupEnabled: boolean | null;
     emailAutoConfirm: boolean | null;
     error: string | null;
-  } | null = null;
+  }
+
+  let cachedAuthSettings: CachedAuthSettings | null = null;
+  let inflightAuthSettings: Promise<CachedAuthSettings> | null = null;
+  const AUTH_SETTINGS_TTL_MS = 60_000;
+
+  async function loadAuthSettings(url: string, anonKey: string): Promise<CachedAuthSettings> {
+    if (cachedAuthSettings && Date.now() - cachedAuthSettings.checkedAtMs < AUTH_SETTINGS_TTL_MS) {
+      return cachedAuthSettings;
+    }
+    if (inflightAuthSettings) {
+      return inflightAuthSettings;
+    }
+    inflightAuthSettings = (async () => {
+      let reachable = false;
+      let emailAuthEnabled: boolean | null = null;
+      let signupEnabled: boolean | null = null;
+      let emailAutoConfirm: boolean | null = null;
+      let error: string | null = null;
+      try {
+        const settingsUrl = new URL('/auth/v1/settings', url).toString();
+        const response = await fetch(settingsUrl, {
+          method: 'GET',
+          headers: { apikey: anonKey },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (response.ok) {
+          const settings = (await response.json()) as {
+            disable_signup?: boolean;
+            mailer_autoconfirm?: boolean;
+            external?: { email?: boolean };
+          };
+          reachable = true;
+          emailAuthEnabled = settings.external?.email ?? null;
+          signupEnabled = settings.disable_signup === undefined ? null : !settings.disable_signup;
+          emailAutoConfirm = settings.mailer_autoconfirm ?? null;
+        } else {
+          error = `Supabase Auth returned HTTP ${response.status}.`;
+        }
+      } catch (err) {
+        error = err instanceof Error ? err.message : 'Unable to reach Supabase Auth service.';
+      }
+      const next: CachedAuthSettings = {
+        checkedAtMs: Date.now(),
+        reachable,
+        emailAuthEnabled,
+        signupEnabled,
+        emailAutoConfirm,
+        error,
+      };
+      cachedAuthSettings = next;
+      inflightAuthSettings = null;
+      return next;
+    })();
+    return inflightAuthSettings;
+  }
 
   // Consolidated authentication & Supabase runtime status endpoint (never exposes secrets)
   app.get('/api/auth/status', async (req: Request, res: Response) => {
@@ -1403,49 +1463,12 @@ export function createApiApp(): express.Express {
     let authCheckError: string | null = null;
 
     if (configured && url && anonKey) {
-      const cacheFresh =
-        cachedAuthSettings !== null && Date.now() - cachedAuthSettings.checkedAtMs < 15000;
-      if (cacheFresh && cachedAuthSettings) {
-        supabaseAuthReachable = cachedAuthSettings.reachable;
-        emailAuthEnabled = cachedAuthSettings.emailAuthEnabled;
-        signupEnabled = cachedAuthSettings.signupEnabled;
-        emailAutoConfirm = cachedAuthSettings.emailAutoConfirm;
-        authCheckError = cachedAuthSettings.error;
-      } else {
-        try {
-          const settingsUrl = new URL('/auth/v1/settings', url).toString();
-          const response = await fetch(settingsUrl, {
-            method: 'GET',
-            headers: { apikey: anonKey },
-            signal: AbortSignal.timeout(6000),
-          });
-          if (response.ok) {
-            const settings = (await response.json()) as {
-              disable_signup?: boolean;
-              mailer_autoconfirm?: boolean;
-              external?: { email?: boolean };
-            };
-            supabaseAuthReachable = true;
-            emailAuthEnabled = settings.external?.email ?? null;
-            signupEnabled =
-              settings.disable_signup === undefined ? null : !settings.disable_signup;
-            emailAutoConfirm = settings.mailer_autoconfirm ?? null;
-          } else {
-            authCheckError = `Supabase Auth returned HTTP ${response.status}.`;
-          }
-        } catch (err) {
-          authCheckError =
-            err instanceof Error ? err.message : 'Unable to reach Supabase Auth service.';
-        }
-        cachedAuthSettings = {
-          checkedAtMs: Date.now(),
-          reachable: supabaseAuthReachable,
-          emailAuthEnabled,
-          signupEnabled,
-          emailAutoConfirm,
-          error: authCheckError,
-        };
-      }
+      const settings = await loadAuthSettings(url, anonKey);
+      supabaseAuthReachable = settings.reachable;
+      emailAuthEnabled = settings.emailAuthEnabled;
+      signupEnabled = settings.signupEnabled;
+      emailAutoConfirm = settings.emailAutoConfirm;
+      authCheckError = settings.error;
     }
 
     let authenticated = false;

@@ -41,12 +41,29 @@ async function parseJsonSafe<T>(res: Response): Promise<T> {
   }
 }
 
+const PUBLIC_STATUS_TTL_MS = 60_000;
+let cachedConfigStatus: { data: SupabaseConfigStatus; expiresAt: number } | null = null;
+let inflightConfigStatus: Promise<SupabaseConfigStatus> | null = null;
+let cachedPublicAuthStatus: { data: AuthStatusResponse; expiresAt: number } | null = null;
+let inflightPublicAuthStatus: Promise<AuthStatusResponse> | null = null;
+
 export async function fetchSupabaseConfigStatus(): Promise<SupabaseConfigStatus> {
-  const res = await fetch('/api/config/status', { headers: buildHeaders(false) });
-  if (!res.ok) {
-    throw new Error(`Unable to check server configuration (HTTP ${res.status}).`);
+  if (cachedConfigStatus && Date.now() < cachedConfigStatus.expiresAt) {
+    return cachedConfigStatus.data;
   }
-  return parseJsonSafe<SupabaseConfigStatus>(res);
+  if (inflightConfigStatus) return inflightConfigStatus;
+  inflightConfigStatus = (async () => {
+    const res = await fetch('/api/config/status', { headers: buildHeaders(false) });
+    if (!res.ok) {
+      throw new Error(`Unable to check server configuration (HTTP ${res.status}).`);
+    }
+    const data = await parseJsonSafe<SupabaseConfigStatus>(res);
+    cachedConfigStatus = { data, expiresAt: Date.now() + PUBLIC_STATUS_TTL_MS };
+    return data;
+  })().finally(() => {
+    inflightConfigStatus = null;
+  });
+  return inflightConfigStatus;
 }
 
 export interface AuthStatusResponse extends SupabaseConfigStatus {
@@ -59,15 +76,36 @@ export interface AuthStatusResponse extends SupabaseConfigStatus {
   user: AuthSessionUser | null;
 }
 
-export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  const res = await fetch('/api/auth/status', {
-    credentials: 'same-origin',
-    headers: buildHeaders(false),
-  });
-  if (!res.ok) {
-    throw new Error(`Unable to check authentication status (HTTP ${res.status}).`);
+export async function fetchAuthStatus(options?: { force?: boolean }): Promise<AuthStatusResponse> {
+  const canUseCache = !inMemoryAccessToken && !options?.force;
+  if (canUseCache && cachedPublicAuthStatus && Date.now() < cachedPublicAuthStatus.expiresAt) {
+    return cachedPublicAuthStatus.data;
   }
-  return parseJsonSafe<AuthStatusResponse>(res);
+  if (canUseCache && inflightPublicAuthStatus) return inflightPublicAuthStatus;
+
+  const task = (async () => {
+    const res = await fetch('/api/auth/status', {
+      credentials: 'same-origin',
+      headers: buildHeaders(false),
+    });
+    if (!res.ok) {
+      throw new Error(`Unable to check authentication status (HTTP ${res.status}).`);
+    }
+    const data = await parseJsonSafe<AuthStatusResponse>(res);
+    // Only cache anonymous, non-user config flags — never cache authenticated user profiles
+    if (!inMemoryAccessToken && !data.authenticated) {
+      cachedPublicAuthStatus = { data, expiresAt: Date.now() + PUBLIC_STATUS_TTL_MS };
+    }
+    return data;
+  })();
+
+  if (canUseCache) {
+    inflightPublicAuthStatus = task.finally(() => {
+      inflightPublicAuthStatus = null;
+    });
+    return inflightPublicAuthStatus;
+  }
+  return task;
 }
 
 export async function inspectSupabaseSchema(): Promise<SupabaseSchemaReport> {

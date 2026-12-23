@@ -30,7 +30,7 @@ import type {
   GlobalFilters,
   WorkspacePage,
 } from '../types/aquametrics';
-import { SYNTHETIC_DISCLAIMER } from '../data/syntheticWorkbook';
+import { SYNTHETIC_DISCLAIMER } from '../data/constants';
 import { AquaMetricsLogo } from './ui/Primitives';
 
 interface NavItem {

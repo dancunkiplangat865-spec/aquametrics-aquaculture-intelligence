@@ -220,11 +220,17 @@ export function SafeImage({
   alt,
   className = '',
   fallbackTitle,
+  loading = 'lazy',
+  decoding = 'async',
+  fetchPriority,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallbackTitle: string;
+  loading?: 'eager' | 'lazy';
+  decoding?: 'sync' | 'async' | 'auto';
+  fetchPriority?: 'high' | 'low' | 'auto';
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -243,6 +249,9 @@ export function SafeImage({
     <img
       src={src}
       alt={alt}
+      loading={loading}
+      decoding={decoding}
+      fetchPriority={fetchPriority}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

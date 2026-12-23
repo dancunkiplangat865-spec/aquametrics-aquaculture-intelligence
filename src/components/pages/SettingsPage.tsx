@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Save, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { AuthSessionUser, WaterThresholds } from '../../types/aquametrics';
-import { DEFAULT_WATER_THRESHOLDS } from '../../data/syntheticWorkbook';
+import { DEFAULT_WATER_THRESHOLDS } from '../../data/constants';
 import { Panel, SectionIntro } from '../ui/Primitives';
 
 export function SettingsPage({
