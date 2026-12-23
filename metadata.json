@@ -1,0 +1,6 @@
+{
+  "name": "AquaMetrics",
+  "description": "Aquaculture Intelligence & Research Platform for monitoring farm production, feed efficiency, water quality, mortality, harvest sales, and financial analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
