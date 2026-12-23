@@ -889,45 +889,143 @@ async function startServer() {
     res.json({ rows: data ?? [] });
   });
 
+  function getSafeEmailRedirectUrl(req: Request): string | undefined {
+    const envUrl = process.env.APP_URL?.trim();
+    if (envUrl) {
+      try {
+        const parsed = new URL(envUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
+      .split(',')[0]
+      .trim();
+    const origin = req.headers.origin;
+    if (origin && host) {
+      try {
+        const parsedOrigin = new URL(origin);
+        if (
+          (parsedOrigin.protocol === 'https:' || parsedOrigin.protocol === 'http:') &&
+          parsedOrigin.host === host
+        ) {
+          return parsedOrigin.origin;
+        }
+      } catch {
+        // Ignore malformed Origin
+      }
+    }
+    return undefined;
+  }
+
+  function formatSupabaseAuthError(err: { message?: string; code?: string; status?: number }): {
+    status: number;
+    message: string;
+    code: string;
+  } {
+    const rawMsg = (err.message ?? '').trim();
+    const code = err.code ?? 'AUTH_ERROR';
+    const lower = rawMsg.toLowerCase();
+
+    if (code === 'email_not_confirmed' || lower.includes('email not confirmed')) {
+      return {
+        status: 403,
+        code: 'EMAIL_NOT_CONFIRMED',
+        message: 'Your email address has not been confirmed yet. Please check your inbox and click the confirmation link before signing in.',
+      };
+    }
+    if (code === 'user_already_exists' || lower.includes('already registered') || lower.includes('already exists')) {
+      return {
+        status: 409,
+        code: 'EMAIL_ALREADY_REGISTERED',
+        message: 'An account with this email address already exists. Please sign in instead.',
+      };
+    }
+    if (code === 'over_email_send_rate_limit' || lower.includes('rate limit')) {
+      return {
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: 'Too many authentication emails were requested recently. Please wait a few minutes and try again.',
+      };
+    }
+    if (code === 'invalid_credentials' || lower.includes('invalid login credentials')) {
+      return {
+        status: 401,
+        code: 'INVALID_CREDENTIALS',
+        message: 'Invalid email address or password.',
+      };
+    }
+    if (code === 'weak_password' || lower.includes('password should be at least')) {
+      return {
+        status: 400,
+        code: 'WEAK_PASSWORD',
+        message: rawMsg || 'Password does not meet security requirements (minimum 6 characters).',
+      };
+    }
+    if (code === 'otp_expired' || lower.includes('expired') || lower.includes('invalid token')) {
+      return {
+        status: 400,
+        code: 'INVALID_OR_EXPIRED_LINK',
+        message: 'This confirmation link is invalid or has expired. Please sign in or request a new link.',
+      };
+    }
+    return {
+      status: typeof err.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 400,
+      code,
+      message: rawMsg || 'Authentication request failed. Please try again.',
+    };
+  }
+
   // Supabase Auth proxies (keeps project credentials exclusively server-side)
   app.post('/api/auth/login', async (req: Request, res: Response) => {
-    const parsed = loginSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Please provide a valid email address and password (minimum 6 characters).' });
-      return;
-    }
+    try {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please provide a valid email address and password (minimum 6 characters).' });
+        return;
+      }
 
-    const client = createServerSupabaseClient();
-    if (!client) {
-      res.status(503).json({
-        error: 'Supabase authentication is unavailable until SUPABASE_URL and SUPABASE_ANON_KEY are configured in AI Studio Secrets.',
-        code: 'MISSING_ENV',
+      const client = createServerSupabaseClient();
+      if (!client) {
+        res.status(503).json({
+          error: 'Supabase authentication is unavailable because SUPABASE_URL and SUPABASE_ANON_KEY are not available in this server runtime.',
+          code: 'MISSING_ENV',
+        });
+        return;
+      }
+
+      const { data, error } = await client.auth.signInWithPassword({
+        email: parsed.data.email,
+        password: parsed.data.password,
       });
-      return;
+
+      if (error || !data.session || !data.user) {
+        const mapped = formatSupabaseAuthError(error ?? { message: 'Invalid email or password.', status: 401 });
+        res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+        return;
+      }
+
+      const scopedClient = createServerSupabaseClient(data.session.access_token) ?? client;
+      const profile = await resolveAuthenticatedProfile(scopedClient, data.user);
+
+      if (data.session.refresh_token) {
+        setRefreshCookie(req, res, data.session.refresh_token);
+      }
+
+      res.json({
+        accessToken: data.session.access_token,
+        expiresAt: data.session.expires_at ?? null,
+        user: profile,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? `Unable to reach Supabase Auth: ${err.message}` : 'Unexpected authentication server error.',
+        code: 'AUTH_SERVER_ERROR',
+      });
     }
-
-    const { data, error } = await client.auth.signInWithPassword({
-      email: parsed.data.email,
-      password: parsed.data.password,
-    });
-
-    if (error || !data.session || !data.user) {
-      res.status(401).json({ error: error?.message ?? 'Invalid email or password.' });
-      return;
-    }
-
-    const scopedClient = createServerSupabaseClient(data.session.access_token) ?? client;
-    const profile = await resolveAuthenticatedProfile(scopedClient, data.user);
-
-    if (data.session.refresh_token) {
-      setRefreshCookie(req, res, data.session.refresh_token);
-    }
-
-    res.json({
-      accessToken: data.session.access_token,
-      expiresAt: data.session.expires_at ?? null,
-      user: profile,
-    });
   });
 
   // Read-only Supabase Auth service health/settings check (creates no users or records)
@@ -978,57 +1076,61 @@ async function startServer() {
   });
 
   app.post('/api/auth/signup', async (req: Request, res: Response) => {
-    const schema = z.object({
-      fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
-      email: z.string().trim().email('Please enter a valid email address.').max(254),
-      password: z.string().min(6, 'Password must be at least 6 characters.').max(200),
-    });
-    const parsed = schema.safeParse(req.body);
-    if (!parsed.success) {
-      const firstIssue = parsed.error.issues[0]?.message ?? 'Please provide valid registration details.';
-      res.status(400).json({ error: firstIssue });
-      return;
-    }
-
-    const client = createServerSupabaseClient();
-    if (!client) {
-      res.status(503).json({
-        error: 'Supabase authentication is not configured on the server.',
-        code: 'MISSING_ENV',
+    try {
+      const schema = z.object({
+        fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
+        email: z.string().trim().email('Please enter a valid email address.').max(254),
+        password: z.string().min(6, 'Password must be at least 6 characters.').max(200),
       });
-      return;
-    }
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0]?.message ?? 'Please provide valid registration details.';
+        res.status(400).json({ error: firstIssue, code: 'VALIDATION_ERROR' });
+        return;
+      }
 
-    const { data, error } = await client.auth.signUp({
-      email: parsed.data.email,
-      password: parsed.data.password,
-      options: {
-        data: {
-          full_name: parsed.data.fullName,
+      const client = createServerSupabaseClient();
+      if (!client) {
+        res.status(503).json({
+          error: 'Supabase authentication is unavailable because SUPABASE_URL and SUPABASE_ANON_KEY are not available in this server runtime.',
+          code: 'MISSING_ENV',
+        });
+        return;
+      }
+
+      const emailRedirectTo = getSafeEmailRedirectUrl(req);
+      const { data, error } = await client.auth.signUp({
+        email: parsed.data.email,
+        password: parsed.data.password,
+        options: {
+          ...(emailRedirectTo ? { emailRedirectTo } : {}),
+          data: {
+            full_name: parsed.data.fullName,
+          },
         },
-      },
-    });
-
-    if (error) {
-      res.status(400).json({ error: error.message, code: error.code ?? 'SIGNUP_FAILED' });
-      return;
-    }
-
-    if (!data.user) {
-      res.status(500).json({ error: 'Supabase Auth did not return a user record.' });
-      return;
-    }
-
-    // Supabase returns empty identities array when email already exists with confirmation enabled
-    const existingDuplicate =
-      Array.isArray(data.user.identities) && data.user.identities.length === 0;
-    if (existingDuplicate) {
-      res.status(409).json({
-        error: 'An account with this email address already exists. Please sign in instead.',
-        code: 'EMAIL_ALREADY_REGISTERED',
       });
-      return;
-    }
+
+      if (error) {
+        const mapped = formatSupabaseAuthError(error);
+        res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+        return;
+      }
+
+      if (!data.user) {
+        res.status(500).json({ error: 'Supabase Auth did not return a user record.', code: 'MISSING_USER' });
+        return;
+      }
+
+      // Supabase returns empty identities array when email already exists with confirmation enabled
+      const existingDuplicate =
+        Array.isArray(data.user.identities) && data.user.identities.length === 0;
+      if (existingDuplicate) {
+        res.status(409).json({
+          error: 'An account with this email address already exists. Please sign in instead.',
+          code: 'EMAIL_ALREADY_REGISTERED',
+        });
+        return;
+      }
 
     const savedFullName =
       typeof data.user.user_metadata?.full_name === 'string'
@@ -1120,6 +1222,101 @@ async function startServer() {
         profilesTableError,
       },
     });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? `Unable to complete registration with Supabase Auth: ${err.message}` : 'Unexpected registration server error.',
+        code: 'SIGNUP_SERVER_ERROR',
+      });
+    }
+  });
+
+  // Handle email confirmation redirects securely on the server (token_hash or hash-fragment session tokens)
+  app.post('/api/auth/confirm', async (req: Request, res: Response) => {
+    try {
+      const schema = z.object({
+        tokenHash: z.string().min(6).max(512).optional(),
+        type: z.enum(['signup', 'email', 'magiclink', 'recovery', 'email_change']).optional(),
+        accessToken: z.string().min(10).max(4096).optional(),
+        refreshToken: z.string().min(6).max(2048).optional(),
+      });
+      const parsed = schema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid email confirmation parameters.', code: 'INVALID_CONFIRM_PARAMS' });
+        return;
+      }
+
+      const client = createServerSupabaseClient();
+      if (!client) {
+        res.status(503).json({
+          error: 'Supabase authentication is unavailable in this server runtime.',
+          code: 'MISSING_ENV',
+        });
+        return;
+      }
+
+      if (parsed.data.tokenHash) {
+        const { data, error } = await client.auth.verifyOtp({
+          token_hash: parsed.data.tokenHash,
+          type: parsed.data.type ?? 'email',
+        });
+        if (error || !data.user) {
+          const mapped = formatSupabaseAuthError(error ?? { message: 'Confirmation link is invalid or expired.', status: 400 });
+          res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+          return;
+        }
+        if (data.session) {
+          const scopedClient = createServerSupabaseClient(data.session.access_token) ?? client;
+          const profile = await resolveAuthenticatedProfile(scopedClient, data.user);
+          if (data.session.refresh_token) {
+            setRefreshCookie(req, res, data.session.refresh_token);
+          }
+          res.json({
+            accessToken: data.session.access_token,
+            expiresAt: data.session.expires_at ?? null,
+            user: profile,
+            message: `Email confirmed for ${profile.email}. You are now signed in.`,
+          });
+          return;
+        }
+        res.json({
+          accessToken: null,
+          user: null,
+          message: 'Your email address has been confirmed. You can now sign in with your password.',
+        });
+        return;
+      }
+
+      if (parsed.data.accessToken) {
+        const scopedClient = createServerSupabaseClient(parsed.data.accessToken);
+        if (!scopedClient) {
+          res.status(503).json({ error: 'Supabase client unavailable.', code: 'MISSING_ENV' });
+          return;
+        }
+        const { data, error } = await scopedClient.auth.getUser(parsed.data.accessToken);
+        if (error || !data.user) {
+          const mapped = formatSupabaseAuthError(error ?? { message: 'Confirmation session token is invalid or expired.', status: 401 });
+          res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+          return;
+        }
+        const profile = await resolveAuthenticatedProfile(scopedClient, data.user);
+        if (parsed.data.refreshToken) {
+          setRefreshCookie(req, res, parsed.data.refreshToken);
+        }
+        res.json({
+          accessToken: parsed.data.accessToken,
+          user: profile,
+          message: `Email confirmed for ${profile.email}. You are now signed in.`,
+        });
+        return;
+      }
+
+      res.status(400).json({ error: 'Missing email confirmation token.', code: 'MISSING_TOKEN' });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? `Unable to verify email confirmation: ${err.message}` : 'Unexpected confirmation error.',
+        code: 'CONFIRM_SERVER_ERROR',
+      });
+    }
   });
 
   // Restore authenticated Supabase session across page reloads via HttpOnly refresh cookie
@@ -1611,6 +1808,38 @@ async function startServer() {
         evaluation: null,
       });
     }
+  });
+
+  // Ensure unknown /api/* routes always return JSON 404 (never Vite/SPA HTML)
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API route not found: ${req.method} ${req.path}`,
+      code: 'API_ROUTE_NOT_FOUND',
+    });
+  });
+
+  // Ensure body-parser / unexpected API errors always return clean JSON (never HTML stack traces)
+  app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const maybeErr = err as { type?: string; status?: number; message?: string };
+    if (req.path.startsWith('/api/')) {
+      if (maybeErr?.type === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Invalid JSON request body.', code: 'INVALID_JSON' });
+        return;
+      }
+      const status = typeof maybeErr?.status === 'number' && maybeErr.status >= 400 && maybeErr.status < 600
+        ? maybeErr.status
+        : 500;
+      res.status(status).json({
+        error: maybeErr?.message || 'Unexpected server error.',
+        code: 'INTERNAL_SERVER_ERROR',
+      });
+      return;
+    }
+    next(err);
   });
 
   // Vite middleware in development, static dist serving in production

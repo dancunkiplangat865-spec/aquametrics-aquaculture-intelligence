@@ -1,16 +1,26 @@
-import React, { useState } from 'react';
-import { ArrowLeft, Database, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
-import type { AuthSessionUser } from '../types/aquametrics';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, Database, Eye, EyeOff, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
+import type { AuthSessionUser, SupabaseConfigStatus } from '../types/aquametrics';
 import { loginWithSupabase, signupWithSupabase } from '../services/api';
 import { AquaMetricsLogo } from './ui/Primitives';
 
 export function AuthScreen({
   supabaseConfigured,
+  configStatus,
+  checkingConfig = false,
+  onRetryConfigCheck,
+  initialNotice = '',
+  initialError = '',
   onAuthenticated,
   onEnterDemoExplorer,
   onBackHome,
 }: {
   supabaseConfigured: boolean;
+  configStatus?: SupabaseConfigStatus | null;
+  checkingConfig?: boolean;
+  onRetryConfigCheck?: () => void;
+  initialNotice?: string;
+  initialError?: string;
   onAuthenticated: (user: AuthSessionUser) => void;
   onEnterDemoExplorer: () => void;
   onBackHome: () => void;
@@ -21,8 +31,16 @@ export function AuthScreen({
   const [fullName, setFullName] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [error, setError] = useState(initialError);
+  const [notice, setNotice] = useState(initialNotice);
+
+  useEffect(() => {
+    if (initialError) setError(initialError);
+  }, [initialError]);
+
+  useEffect(() => {
+    if (initialNotice) setNotice(initialNotice);
+  }, [initialNotice]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,18 +123,52 @@ export function AuthScreen({
             preserved on every query.
           </p>
 
-          {!supabaseConfigured && (
+          {configStatus?.checkFailed ? (
+            <div className="mt-4 p-3.5 bg-[#FEF2F2] border border-[#FECACA] rounded-md text-[12.5px] text-[#991B1B] leading-relaxed">
+              <strong className="font-semibold flex items-center gap-1.5 mb-1">
+                <Database className="w-3.5 h-3.5 shrink-0" />
+                Unable to verify server authentication status
+              </strong>
+              <p>
+                {configStatus.checkError ||
+                  'The AquaMetrics server API did not return a valid JSON response. Your Supabase secrets were not marked missing.'}
+              </p>
+              {onRetryConfigCheck && (
+                <button
+                  type="button"
+                  disabled={checkingConfig}
+                  onClick={onRetryConfigCheck}
+                  className="mt-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium text-[#991B1B] bg-white border border-[#FECACA] hover:bg-[#FEE2E2] rounded disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingConfig ? 'animate-spin' : ''}`} />
+                  Retry server check
+                </button>
+              )}
+            </div>
+          ) : configStatus !== null && configStatus !== undefined && !supabaseConfigured ? (
             <div className="mt-4 p-3.5 bg-[#FFFBEB] border border-[#F59E0B]/40 rounded-md text-[12.5px] text-[#92400E] leading-relaxed">
               <strong className="font-semibold flex items-center gap-1.5 mb-1">
                 <Database className="w-3.5 h-3.5 shrink-0" />
-                Supabase credentials not yet configured
+                Supabase credentials not yet available in server runtime
               </strong>
-              Add <code className="font-mono text-[11.5px]">SUPABASE_URL</code> and{' '}
-              <code className="font-mono text-[11.5px]">SUPABASE_ANON_KEY</code> in AI Studio
-              Secrets to enable live sign-in. You can still inspect the full interface below using
-              clearly marked synthetic demonstration data.
+              Verify that <code className="font-mono text-[11.5px]">SUPABASE_URL</code> and{' '}
+              <code className="font-mono text-[11.5px]">SUPABASE_ANON_KEY</code> are set in AI
+              Studio Secrets and restart the preview server.
+              {onRetryConfigCheck && (
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    disabled={checkingConfig}
+                    onClick={onRetryConfigCheck}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium text-[#92400E] bg-white border border-[#F59E0B]/40 hover:bg-[#FEF3C7] rounded disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${checkingConfig ? 'animate-spin' : ''}`} />
+                    Re-check secrets
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+          ) : null}
 
           <div className="mt-5 flex p-1 bg-[#F5F8F8] border border-[#E6EEEE] rounded-md">
             <button

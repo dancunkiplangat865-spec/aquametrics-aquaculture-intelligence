@@ -25,7 +25,20 @@ function buildHeaders(includeJson = true): HeadersInit {
 async function parseJsonSafe<T>(res: Response): Promise<T> {
   const text = await res.text();
   if (!text) return {} as T;
-  return JSON.parse(text) as T;
+  const contentType = res.headers.get('content-type') ?? '';
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const trimmed = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const preview = trimmed.length > 120 ? `${trimmed.slice(0, 120)}...` : trimmed;
+    const isHtmlOrNotFound =
+      contentType.includes('text/html') ||
+      /the page could not be found|not found|<!doctype/i.test(trimmed);
+    const hint = isHtmlOrNotFound
+      ? `The server API endpoint (${res.url ? new URL(res.url, window.location.origin).pathname : 'API'}) returned a non-JSON response (HTTP ${res.status}). Make sure you are running the full AquaMetrics server (not a static-only preview).`
+      : `Server returned an unexpected non-JSON response (HTTP ${res.status}): ${preview || 'empty response'}`;
+    throw new Error(hint);
+  }
 }
 
 export async function fetchSupabaseConfigStatus(): Promise<SupabaseConfigStatus> {
@@ -205,6 +218,28 @@ export async function fetchCurrentSupabaseProfile(): Promise<AuthSessionUser | n
   }
   const payload = await parseJsonSafe<{ authenticated?: boolean; user?: AuthSessionUser | null }>(res);
   return payload.authenticated && payload.user ? payload.user : null;
+}
+
+export async function confirmSupabaseAuthCallback(params: {
+  tokenHash?: string;
+  type?: string;
+  accessToken?: string;
+  refreshToken?: string;
+}): Promise<AuthResponse> {
+  const res = await fetch('/api/auth/confirm', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: AUTH_HEADERS,
+    body: JSON.stringify(params),
+  });
+  const payload = await parseJsonSafe<AuthResponse & { error?: string }>(res);
+  if (!res.ok) {
+    throw new Error(payload.error ?? 'Email confirmation link could not be verified.');
+  }
+  if (payload.accessToken) {
+    setAccessToken(payload.accessToken);
+  }
+  return payload;
 }
 
 export async function logoutFromSupabase(): Promise<void> {

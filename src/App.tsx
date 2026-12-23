@@ -14,6 +14,7 @@ import {
   DEFAULT_WATER_THRESHOLDS,
 } from './data/syntheticWorkbook';
 import {
+  confirmSupabaseAuthCallback,
   fetchCurrentSupabaseProfile,
   fetchSupabaseConfigStatus,
   inspectSupabaseSchema,
@@ -74,12 +75,67 @@ export default function App() {
   const [inspecting, setInspecting] = useState(false);
 
   const [restoringSession, setRestoringSession] = useState(true);
+  const [checkingConfig, setCheckingConfig] = useState(false);
+  const [authNotice, setAuthNotice] = useState('');
+  const [authError, setAuthError] = useState('');
   const [adminVerification, setAdminVerification] = useState<'idle' | 'checking' | 'authorized' | 'denied'>('idle');
 
-  // Check server config and automatically restore an existing Supabase Auth session on page refresh
+  const refreshConfigStatus = async () => {
+    setCheckingConfig(true);
+    try {
+      const cfg = await fetchSupabaseConfigStatus();
+      setConfigStatus(cfg);
+    } catch (err) {
+      setConfigStatus({
+        configured: false,
+        hasUrl: false,
+        hasAnonKey: false,
+        urlHostPreview: null,
+        checkedAt: new Date().toISOString(),
+        checkFailed: true,
+        checkError: err instanceof Error ? err.message : 'Unable to reach /api/config/status.',
+      });
+    } finally {
+      setCheckingConfig(false);
+    }
+  };
+
+  // Check server config, process any email confirmation redirect callback, and restore session on page refresh
   useEffect(() => {
     let active = true;
-    Promise.allSettled([fetchSupabaseConfigStatus(), restoreSupabaseSession()])
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+    const hashParams = new URLSearchParams(hashStr);
+
+    const callbackError =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('error') ||
+      hashParams.get('error');
+    const tokenHash = searchParams.get('token_hash');
+    const callbackType = searchParams.get('type') || hashParams.get('type') || undefined;
+    const hashAccessToken = hashParams.get('access_token');
+    const hashRefreshToken = hashParams.get('refresh_token') || undefined;
+    const hasCallback = Boolean(callbackError || tokenHash || hashAccessToken);
+
+    if (hasCallback) {
+      // Remove sensitive tokens / error params from browser address bar immediately
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    const sessionPromise = hasCallback
+      ? callbackError
+        ? Promise.reject(new Error(callbackError))
+        : confirmSupabaseAuthCallback({
+            tokenHash: tokenHash || undefined,
+            type: callbackType,
+            accessToken: hashAccessToken || undefined,
+            refreshToken: hashRefreshToken,
+          })
+      : restoreSupabaseSession();
+
+    Promise.allSettled([fetchSupabaseConfigStatus(), sessionPromise])
       .then(([cfgRes, sessRes]) => {
         if (!active) return;
         if (cfgRes.status === 'fulfilled') {
@@ -91,8 +147,38 @@ export default function App() {
             hasAnonKey: false,
             urlHostPreview: null,
             checkedAt: new Date().toISOString(),
+            checkFailed: true,
+            checkError:
+              cfgRes.reason instanceof Error
+                ? cfgRes.reason.message
+                : 'Unable to reach /api/config/status.',
           });
         }
+
+        if (hasCallback) {
+          if (sessRes.status === 'fulfilled' && sessRes.value.user) {
+            setUser(sessRes.value.user);
+            setView('workspace');
+            setActivePage('overview');
+            if (sessRes.value.user.role === 'admin') {
+              void handleInspectSchema();
+            }
+          } else if (sessRes.status === 'fulfilled') {
+            setAuthNotice(
+              sessRes.value.message ?? 'Your email address has been confirmed. Please sign in.',
+            );
+            setView('auth');
+          } else {
+            setAuthError(
+              sessRes.reason instanceof Error
+                ? sessRes.reason.message
+                : 'Email confirmation link could not be verified.',
+            );
+            setView('auth');
+          }
+          return;
+        }
+
         if (sessRes.status === 'fulfilled' && sessRes.value.user) {
           setUser(sessRes.value.user);
           setView('workspace');
@@ -190,6 +276,9 @@ export default function App() {
   };
 
   const handleOpenLogin = () => {
+    if (!configStatus || configStatus.checkFailed) {
+      void refreshConfigStatus();
+    }
     setView('auth');
   };
 
@@ -328,7 +417,16 @@ export default function App() {
     return (
       <AuthScreen
         supabaseConfigured={Boolean(configStatus?.configured)}
-        onAuthenticated={handleAuthenticated}
+        configStatus={configStatus}
+        checkingConfig={checkingConfig}
+        onRetryConfigCheck={() => void refreshConfigStatus()}
+        initialNotice={authNotice}
+        initialError={authError}
+        onAuthenticated={(u) => {
+          setAuthNotice('');
+          setAuthError('');
+          handleAuthenticated(u);
+        }}
         onEnterDemoExplorer={handleEnterDemoExplorer}
         onBackHome={() => setView('landing')}
       />

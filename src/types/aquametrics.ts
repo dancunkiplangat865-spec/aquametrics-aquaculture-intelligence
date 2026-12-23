@@ -51,6 +51,8 @@ export interface SupabaseConfigStatus {
   hasAnonKey: boolean;
   urlHostPreview: string | null;
   checkedAt: string;
+  checkFailed?: boolean;
+  checkError?: string | null;
 }
 
 export interface SupabaseSchemaReport {
