@@ -35,7 +35,7 @@ async function parseJsonSafe<T>(res: Response): Promise<T> {
       contentType.includes('text/html') ||
       /the page could not be found|not found|<!doctype/i.test(trimmed);
     const hint = isHtmlOrNotFound
-      ? `The server API endpoint (${res.url ? new URL(res.url, window.location.origin).pathname : 'API'}) returned a non-JSON response (HTTP ${res.status}). Make sure you are running the full AquaMetrics server (not a static-only preview).`
+      ? `API endpoint (${res.url ? new URL(res.url, window.location.origin).pathname : 'API'}) returned HTTP ${res.status} with a non-JSON response. Confirm the full-stack AquaMetrics Express server is running at this URL (not a static-only host or stale deployment).`
       : `Server returned an unexpected non-JSON response (HTTP ${res.status}): ${preview || 'empty response'}`;
     throw new Error(hint);
   }
@@ -47,6 +47,27 @@ export async function fetchSupabaseConfigStatus(): Promise<SupabaseConfigStatus>
     throw new Error(`Unable to check server configuration (HTTP ${res.status}).`);
   }
   return parseJsonSafe<SupabaseConfigStatus>(res);
+}
+
+export interface AuthStatusResponse extends SupabaseConfigStatus {
+  supabaseAuthReachable: boolean;
+  emailAuthEnabled: boolean | null;
+  signupEnabled: boolean | null;
+  emailAutoConfirm: boolean | null;
+  authCheckError: string | null;
+  authenticated: boolean;
+  user: AuthSessionUser | null;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  const res = await fetch('/api/auth/status', {
+    credentials: 'same-origin',
+    headers: buildHeaders(false),
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to check authentication status (HTTP ${res.status}).`);
+  }
+  return parseJsonSafe<AuthStatusResponse>(res);
 }
 
 export async function inspectSupabaseSchema(): Promise<SupabaseSchemaReport> {

@@ -4,9 +4,12 @@ dotenv.config();
 import express, { type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import { fileURLToPath } from 'url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const TABLE_NAME_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -1388,6 +1391,108 @@ async function startServer() {
     });
   });
 
+  let cachedAuthSettings: {
+    checkedAtMs: number;
+    reachable: boolean;
+    emailAuthEnabled: boolean | null;
+    signupEnabled: boolean | null;
+    emailAutoConfirm: boolean | null;
+    error: string | null;
+  } | null = null;
+
+  // Consolidated authentication & Supabase runtime status endpoint (never exposes secrets)
+  app.get('/api/auth/status', async (req: Request, res: Response) => {
+    const checkedAt = new Date().toISOString();
+    const { url, anonKey } = getSupabaseEnv();
+    const configured = Boolean(url && anonKey);
+
+    let supabaseAuthReachable = false;
+    let emailAuthEnabled: boolean | null = null;
+    let signupEnabled: boolean | null = null;
+    let emailAutoConfirm: boolean | null = null;
+    let authCheckError: string | null = null;
+
+    if (configured && url && anonKey) {
+      const cacheFresh =
+        cachedAuthSettings !== null && Date.now() - cachedAuthSettings.checkedAtMs < 15000;
+      if (cacheFresh && cachedAuthSettings) {
+        supabaseAuthReachable = cachedAuthSettings.reachable;
+        emailAuthEnabled = cachedAuthSettings.emailAuthEnabled;
+        signupEnabled = cachedAuthSettings.signupEnabled;
+        emailAutoConfirm = cachedAuthSettings.emailAutoConfirm;
+        authCheckError = cachedAuthSettings.error;
+      } else {
+        try {
+          const settingsUrl = new URL('/auth/v1/settings', url).toString();
+          const response = await fetch(settingsUrl, {
+            method: 'GET',
+            headers: { apikey: anonKey },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (response.ok) {
+            const settings = (await response.json()) as {
+              disable_signup?: boolean;
+              mailer_autoconfirm?: boolean;
+              external?: { email?: boolean };
+            };
+            supabaseAuthReachable = true;
+            emailAuthEnabled = settings.external?.email ?? null;
+            signupEnabled =
+              settings.disable_signup === undefined ? null : !settings.disable_signup;
+            emailAutoConfirm = settings.mailer_autoconfirm ?? null;
+          } else {
+            authCheckError = `Supabase Auth returned HTTP ${response.status}.`;
+          }
+        } catch (err) {
+          authCheckError =
+            err instanceof Error ? err.message : 'Unable to reach Supabase Auth service.';
+        }
+        cachedAuthSettings = {
+          checkedAtMs: Date.now(),
+          reachable: supabaseAuthReachable,
+          emailAuthEnabled,
+          signupEnabled,
+          emailAutoConfirm,
+          error: authCheckError,
+        };
+      }
+    }
+
+    let authenticated = false;
+    let user: ResolvedUserProfile | null = null;
+    const token = extractBearerToken(req);
+    if (configured && token) {
+      try {
+        const client = createServerSupabaseClient(token);
+        if (client) {
+          const { data, error } = await client.auth.getUser(token);
+          if (!error && data.user) {
+            authenticated = true;
+            user = await resolveAuthenticatedProfile(client, data.user);
+          }
+        }
+      } catch {
+        authenticated = false;
+        user = null;
+      }
+    }
+
+    res.json({
+      configured,
+      hasUrl: Boolean(url),
+      hasAnonKey: Boolean(anonKey),
+      urlHostPreview: getSafeUrlHost(url),
+      supabaseAuthReachable,
+      emailAuthEnabled,
+      signupEnabled,
+      emailAutoConfirm,
+      authCheckError,
+      authenticated,
+      user,
+      checkedAt,
+    });
+  });
+
   // Server-enforced administrator authorization check
   app.get('/api/admin/status', async (req: Request, res: Response) => {
     const token = extractBearerToken(req);
@@ -1843,23 +1948,25 @@ async function startServer() {
   });
 
   // Vite middleware in development, static dist serving in production
-  const isProduction = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve('dist/index.html'));
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndex = path.join(distPath, 'index.html');
+  const isProduction = process.env.NODE_ENV === 'production' && fs.existsSync(distIndex);
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve('dist');
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`AquaMetrics server listening on http://localhost:${PORT}`);
+    console.log(`AquaMetrics server listening on http://localhost:${PORT} (mode: ${isProduction ? 'production' : 'development'})`);
   });
 }
 

@@ -15,8 +15,8 @@ import {
 } from './data/syntheticWorkbook';
 import {
   confirmSupabaseAuthCallback,
+  fetchAuthStatus,
   fetchCurrentSupabaseProfile,
-  fetchSupabaseConfigStatus,
   inspectSupabaseSchema,
   logoutFromSupabase,
   restoreSupabaseSession,
@@ -83,8 +83,8 @@ export default function App() {
   const refreshConfigStatus = async () => {
     setCheckingConfig(true);
     try {
-      const cfg = await fetchSupabaseConfigStatus();
-      setConfigStatus(cfg);
+      const status = await fetchAuthStatus();
+      setConfigStatus(status);
     } catch (err) {
       setConfigStatus({
         configured: false,
@@ -93,7 +93,7 @@ export default function App() {
         urlHostPreview: null,
         checkedAt: new Date().toISOString(),
         checkFailed: true,
-        checkError: err instanceof Error ? err.message : 'Unable to reach /api/config/status.',
+        checkError: err instanceof Error ? err.message : 'Unable to reach /api/auth/status.',
       });
     } finally {
       setCheckingConfig(false);
@@ -135,7 +135,7 @@ export default function App() {
           })
       : restoreSupabaseSession();
 
-    Promise.allSettled([fetchSupabaseConfigStatus(), sessionPromise])
+    Promise.allSettled([fetchAuthStatus(), sessionPromise])
       .then(([cfgRes, sessRes]) => {
         if (!active) return;
         if (cfgRes.status === 'fulfilled') {
@@ -151,7 +151,7 @@ export default function App() {
             checkError:
               cfgRes.reason instanceof Error
                 ? cfgRes.reason.message
-                : 'Unable to reach /api/config/status.',
+                : 'Unable to reach /api/auth/status.',
           });
         }
 
